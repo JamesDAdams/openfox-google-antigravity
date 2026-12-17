@@ -2,7 +2,7 @@ import { proxyFetch } from '../net.js'
 import type { ProviderAccessContext, ProviderAuthAdapter, ProviderAuthStatus, ProviderLoginChallenge } from 'openfox/provider'
 import type { ProviderCredentialStore } from '../credentials/credential-store.js'
 import { generatePKCE, buildAuthUrl, startOAuthServer, exchangeCode, refreshAccessToken, fetchUserEmail, fetchProjectId } from './google-oauth.js'
-import { ANTIGRAVITY_VERSION } from '../constants.js'
+import { getAntigravityUserAgent } from '../constants.js'
 
 export interface AntigravityCredential {
   providerId?: string
@@ -365,9 +365,7 @@ export class AntigravityAuthAdapter implements ProviderAuthAdapter {
       }
     }
 
-    const arch = process.arch === 'x64' ? 'x64' : 'arm64'
-    const uaPlatform = process.platform === 'win32' ? 'win32' : 'darwin'
-    const userAgent = `antigravity/${ANTIGRAVITY_VERSION} ${uaPlatform}/${arch}`
+    const userAgent = getAntigravityUserAgent()
 
     return {
       accessToken: credential.accessToken!,

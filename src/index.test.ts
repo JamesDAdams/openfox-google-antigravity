@@ -1171,7 +1171,7 @@ describe('provider-scoped account routing', () => {
     const failing = (status: number, body: string) => ({ ok: false, status, statusText: 'x', text: async () => body })
     let call = 0
     mockFetch.mockImplementation(async () => {
-      const account = Math.floor(call++ / 3)
+      const account = Math.floor(call++ / 2)
       return account % 2 === 0 ? failing(429, quota) : failing(403, verify)
     })
 
@@ -1181,7 +1181,7 @@ describe('provider-scoped account routing', () => {
       events.push(event)
     }
 
-    expect(mockFetch).toHaveBeenCalledTimes(12)
+    expect(mockFetch).toHaveBeenCalledTimes(8)
     const error = events.find((event) => event.type === 'error')?.error as string
     expect(error).toContain('All Google Antigravity accounts failed')
     expect(error).toContain('a@example.com: 429 RESOURCE_EXHAUSTED')
@@ -1189,7 +1189,7 @@ describe('provider-scoped account routing', () => {
     expect(error.split('\n').filter((line) => line.startsWith('- '))).toHaveLength(4)
   })
 
-  it('falls back to the daily endpoint when production answers 429 for the same account', async () => {
+  it('falls back to the production endpoint when the daily endpoint answers 429 for the same account', async () => {
     const store = new MemoryProviderCredentialStore()
     const auth = new AntigravityAuthAdapter(store)
     await store.create({
@@ -1202,7 +1202,7 @@ describe('provider-scoped account routing', () => {
     const adapter = new AntigravityTransportAdapter(auth)
 
     mockFetch.mockImplementation(async (url: string) => {
-      if (url.startsWith('https://daily-cloudcode-pa')) {
+      if (url.startsWith('https://cloudcode-pa.googleapis.com')) {
         return {
           ok: true,
           body: new ReadableStream({
