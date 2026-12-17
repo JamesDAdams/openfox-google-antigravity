@@ -7,6 +7,23 @@ import type { ModelConfig } from 'openfox/provider'
  * id itself, so no mode merging is required from the host.
  */
 export const MODE_API_MODEL_IDS: Record<string, Record<string, string>> = {
+  'gemini-4-neon': {
+    low: 'gemini-4-neon-low',
+    medium: 'gemini-4-neon-medium',
+    high: 'gemini-4-neon-high',
+    xhigh: 'gemini-4-neon-xhigh',
+  },
+  'gemini-4-carbon': {
+    low: 'gemini-4-carbon-low',
+    medium: 'gemini-4-carbon-medium',
+    high: 'gemini-4-carbon-high',
+  },
+  'gemini-4-hydrogen': {
+    low: 'gemini-4-hydrogen-low',
+    medium: 'gemini-4-hydrogen-medium',
+    high: 'gemini-4-hydrogen-high',
+    xhigh: 'gemini-4-hydrogen-xhigh',
+  },
   'gemini-3.6-flash': {
     low: 'gemini-3.6-flash-low',
     medium: 'gemini-3.6-flash-medium',

@@ -3,6 +3,33 @@ import '../quota/contract.js'
 
 export const DEFAULT_ANTIGRAVITY_MODELS: ModelConfig[] = [
   {
+    id: 'gemini-4-neon',
+    name: 'Gemini 4 Neon',
+    contextWindow: 524288,
+    supportsVision: true,
+    reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+    thinkingLevel: 'medium',
+    source: 'default',
+  },
+  {
+    id: 'gemini-4-carbon',
+    name: 'Gemini 4 Carbon',
+    contextWindow: 1048576,
+    supportsVision: true,
+    reasoningEfforts: ['low', 'medium', 'high'],
+    thinkingLevel: 'medium',
+    source: 'default',
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    name: 'Gemini 4 Hydrogen',
+    contextWindow: 1048576,
+    supportsVision: true,
+    reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+    thinkingLevel: 'medium',
+    source: 'default',
+  },
+  {
     id: 'gemini-3.8-flash-tiered',
     name: 'Gemini 3.8 Flash',
     contextWindow: 1048576,

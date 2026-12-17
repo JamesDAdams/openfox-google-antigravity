@@ -154,8 +154,11 @@ describe('AntigravityTransportAdapter.listModels', () => {
 
   it('returns defaults when there is no credentialRef', async () => {
     const models = await adapter.listModels(makeContext(undefined))
-    expect(models.length).toBe(7)
+    expect(models.length).toBe(10)
     expect(models.map((m) => m.id)).toEqual([
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen',
       'gemini-3.8-flash-tiered',
       'gemini-3.7-flash-tiered',
       'gemini-3.6-flash',
@@ -169,7 +172,7 @@ describe('AntigravityTransportAdapter.listModels', () => {
 
   it('returns defaults when credentialRef is empty', async () => {
     const models = await adapter.listModels(makeContext(''))
-    expect(models.length).toBe(7)
+    expect(models.length).toBe(10)
   })
 
   it('reads custom modelsConfig from settings', async () => {
@@ -186,7 +189,7 @@ describe('AntigravityTransportAdapter.listModels', () => {
   it('falls back to default models and logs a warning when modelsConfig has invalid JSON', async () => {
     mockGetSettings.mockReturnValue({ modelsConfig: 'invalid-json{' })
     const models = await adapter.listModels(makeContext(undefined))
-    expect(models.length).toBe(7)
+    expect(models.length).toBe(10)
     expect(mockLogger.warn).toHaveBeenCalledWith(
       expect.stringContaining('Invalid modelsConfig JSON'),
       expect.any(Object),
@@ -215,7 +218,7 @@ describe('AntigravityTransportAdapter.listModels', () => {
       }),
     })
     const models = await adapter.listModels(makeContext('cred'))
-    expect(models.length).toBe(7)
+    expect(models.length).toBe(10)
     const flash38 = models.find((m) => m.id === 'gemini-3.8-flash-tiered')
     expect(flash38).toMatchObject({
       id: 'gemini-3.8-flash-tiered',
@@ -229,10 +232,34 @@ describe('AntigravityTransportAdapter.listModels', () => {
     expect(pro31?.contextWindow).toBe(1048576)
   })
 
-  it('shipped defaults carry the 7 Antigravity families with reasoning efforts and no mode variants', () => {
+  it('shipped defaults carry the 10 Antigravity families with reasoning efforts and no mode variants', () => {
     const defaults = getDefaultModels()
-    expect(defaults.length).toBe(7)
+    expect(defaults.length).toBe(10)
     const byId = new Map(defaults.map((m) => [m.id, m]))
+
+    expect(byId.get('gemini-4-neon')).toMatchObject({
+      name: 'Gemini 4 Neon',
+      contextWindow: 524288,
+      supportsVision: true,
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+      thinkingLevel: 'medium',
+    })
+
+    expect(byId.get('gemini-4-carbon')).toMatchObject({
+      name: 'Gemini 4 Carbon',
+      contextWindow: 1048576,
+      supportsVision: true,
+      reasoningEfforts: ['low', 'medium', 'high'],
+      thinkingLevel: 'medium',
+    })
+
+    expect(byId.get('gemini-4-hydrogen')).toMatchObject({
+      name: 'Gemini 4 Hydrogen',
+      contextWindow: 1048576,
+      supportsVision: true,
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+      thinkingLevel: 'medium',
+    })
 
     expect(byId.get('gemini-3.8-flash-tiered')).toMatchObject({
       name: 'Gemini 3.8 Flash',
@@ -313,7 +340,7 @@ describe('AntigravityTransportAdapter.listModels', () => {
   it('falls back to defaults when API fails', async () => {
     mockFetch.mockRejectedValue(new Error('network error'))
     const models = await adapter.listModels(makeContext('cred'))
-    expect(models.length).toBe(7)
+    expect(models.length).toBe(10)
     for (const m of models) {
       expect(m.source).toBe('default')
     }
@@ -322,13 +349,13 @@ describe('AntigravityTransportAdapter.listModels', () => {
   it('falls back to defaults when API returns no models', async () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ models: {} }) })
     const models = await adapter.listModels(makeContext('cred'))
-    expect(models.length).toBe(7)
+    expect(models.length).toBe(10)
   })
 
   it('falls back to defaults when access context fails', async () => {
     mockAuth.getAccessContext.mockRejectedValue(new Error('no token'))
     const models = await adapter.listModels(makeContext('cred'))
-    expect(models.length).toBe(7)
+    expect(models.length).toBe(10)
     expect(mockFetch).not.toHaveBeenCalled()
   })
 })
@@ -446,6 +473,17 @@ describe('AntigravityTransportAdapter.stream', () => {
 
   it('sends the catalog mode id for families whose base id is not a catalog model', async () => {
     const cases: Array<[string, string, string]> = [
+      ['gemini-4-neon', 'low', 'gemini-4-neon-low'],
+      ['gemini-4-neon', 'medium', 'gemini-4-neon-medium'],
+      ['gemini-4-neon', 'high', 'gemini-4-neon-high'],
+      ['gemini-4-neon', 'xhigh', 'gemini-4-neon-xhigh'],
+      ['gemini-4-carbon', 'low', 'gemini-4-carbon-low'],
+      ['gemini-4-carbon', 'medium', 'gemini-4-carbon-medium'],
+      ['gemini-4-carbon', 'high', 'gemini-4-carbon-high'],
+      ['gemini-4-hydrogen', 'low', 'gemini-4-hydrogen-low'],
+      ['gemini-4-hydrogen', 'medium', 'gemini-4-hydrogen-medium'],
+      ['gemini-4-hydrogen', 'high', 'gemini-4-hydrogen-high'],
+      ['gemini-4-hydrogen', 'xhigh', 'gemini-4-hydrogen-xhigh'],
       ['gemini-3.6-flash', 'low', 'gemini-3.6-flash-low'],
       ['gemini-3.6-flash', 'medium', 'gemini-3.6-flash-medium'],
       ['gemini-3.6-flash', 'high', 'gemini-3.6-flash-high'],
