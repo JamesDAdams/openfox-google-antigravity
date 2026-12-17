@@ -25,12 +25,12 @@ function sse(payload: unknown): unknown {
   }
 }
 
-async function run(request: Record<string, unknown>) {
+async function run(request: Record<string, unknown>, model = 'gemini-3.7-flash-tiered') {
   const adapter = new AntigravityTransportAdapter(auth as any)
   const events: any[] = []
   for await (const event of adapter.stream(
     { signal: new AbortController().signal, ...request } as any,
-    { providerId: 'p', model: 'gemini-3.7-flash-tiered' } as any,
+    { providerId: 'p', model } as any,
   )) {
     events.push(event)
   }
@@ -100,7 +100,12 @@ describe('tool calling', () => {
     expect(contents).toHaveLength(3)
     expect(contents[1]).toEqual({
       role: 'model',
-      parts: [{ functionCall: { id: 'call_1', name: 'run_command', args: { command: 'ls' } } }],
+      parts: [
+        {
+          functionCall: { id: 'call_1', name: 'run_command', args: { command: 'ls' } },
+          thoughtSignature: 'skip_thought_signature_validator',
+        },
+      ],
     })
     expect(contents[2]).toEqual({
       role: 'user',
@@ -183,5 +188,50 @@ describe('tool calling', () => {
     const calls = events.find((event) => event.type === 'done')?.response.toolCalls
     expect(calls).toHaveLength(2)
     expect(new Set(calls.map((call: any) => call.id)).size).toBe(2)
+  })
+})
+
+describe('unsigned function call replay', () => {
+  beforeEach(() => {
+    mockFetch.mockReset()
+    auth.listAccounts.mockResolvedValue([{ credentialRef: 'c1', email: 'a@x.com' }])
+    auth.getAccessContext.mockResolvedValue({ accessToken: 't', headers: { Authorization: 'Bearer t' } })
+    auth.getProjectId.mockResolvedValue('proj')
+  })
+
+  it('attaches the documented sentinel when a replayed function call lost its thought signature', async () => {
+    mockFetch.mockResolvedValueOnce(sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }))
+    await run({
+      messages: [
+        { role: 'user', content: 'ls' },
+        { role: 'assistant', content: '', toolCalls: [{ id: 'lost_sig', name: 'run_command', arguments: { command: 'ls' } }] },
+        { role: 'tool', toolCallId: 'lost_sig', content: 'a.txt' },
+      ],
+    })
+
+    const { contents } = JSON.parse((mockFetch.mock.calls[0]?.[1] as RequestInit).body as string).request
+    expect(contents[1].parts[0]).toEqual({
+      functionCall: { id: 'lost_sig', name: 'run_command', args: { command: 'ls' } },
+      thoughtSignature: 'skip_thought_signature_validator',
+    })
+  })
+
+  it('does not add a signature for families that do not require one', async () => {
+    mockFetch.mockResolvedValueOnce(sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }))
+    await run(
+      {
+        messages: [
+          { role: 'user', content: 'ls' },
+          { role: 'assistant', content: '', toolCalls: [{ id: 'call_claude', name: 'run_command', arguments: { command: 'ls' } }] },
+          { role: 'tool', toolCallId: 'call_claude', content: 'a.txt' },
+        ],
+      },
+      'claude-sonnet-4-6',
+    )
+
+    const { contents } = JSON.parse((mockFetch.mock.calls[0]?.[1] as RequestInit).body as string).request
+    expect(contents[1].parts[0]).toEqual({
+      functionCall: { id: 'call_claude', name: 'run_command', args: { command: 'ls' } },
+    })
   })
 })

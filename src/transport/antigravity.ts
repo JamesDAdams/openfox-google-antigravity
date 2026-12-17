@@ -54,6 +54,11 @@ function entrySupportsVision(entry: AntigravityModelEntry): boolean {
 }
 
 const MAX_SIGNATURES = 2000
+// Google documents this sentinel for functionCall parts replayed without the
+// thought signature the model produced (e.g. history restored after a restart,
+// or history written by another provider). Without it Gemini 3+ rejects the
+// whole turn with 400 "Function call is missing a thought_signature".
+const SKIP_THOUGHT_SIGNATURE = 'skip_thought_signature_validator'
 const thoughtSignatures = new Map<string, string>()
 
 function rememberSignature(callId: string, signature: string): void {
@@ -68,7 +73,15 @@ export function getThoughtSignature(callId: string): string | undefined {
   return thoughtSignatures.get(callId)
 }
 
-function convertMessages(msgs: LLMMessage[]): { contents: unknown[]; systemInstruction?: { parts: Array<{ text: string }> } } {
+function needsThoughtSignature(model: string): boolean {
+  const lower = model.toLowerCase()
+  return lower.startsWith('gemini-3') || lower.startsWith('gemini-4')
+}
+
+function convertMessages(
+  msgs: LLMMessage[],
+  requireThoughtSignature = false,
+): { contents: unknown[]; systemInstruction?: { parts: Array<{ text: string }> } } {
   const systemMsgs = msgs.filter((m) => m.role === 'system')
   const systemInstruction =
     systemMsgs.length > 0 ? { parts: systemMsgs.map((m) => ({ text: m.content ?? '' })) } : undefined
@@ -97,7 +110,11 @@ function convertMessages(msgs: LLMMessage[]): { contents: unknown[]; systemInstr
         const signature = thoughtSignatures.get(tc.id)
         parts.push({
           functionCall: { id: tc.id, name: tc.name, args: tc.arguments },
-          ...(signature ? { thoughtSignature: signature } : {}),
+          ...(signature
+            ? { thoughtSignature: signature }
+            : requireThoughtSignature
+              ? { thoughtSignature: SKIP_THOUGHT_SIGNATURE }
+              : {}),
         })
       }
     }
@@ -550,7 +567,10 @@ export class AntigravityTransportAdapter implements ProviderTransportAdapter {
     model: string,
     accountProjectId?: string,
   ): AsyncIterable<LLMStreamEvent> {
-    const { contents, systemInstruction } = convertMessages(request.messages)
+    const { contents, systemInstruction } = convertMessages(
+      request.messages,
+      needsThoughtSignature(model),
+    )
     const { model: requestModel, effortEncoded } = this.resolveRequestModelId(model, request.reasoningEffort)
 
     const generationConfig: Record<string, unknown> = {}
