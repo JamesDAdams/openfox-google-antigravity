@@ -31,6 +31,8 @@ export interface InternalRoutableAntigravityAccount extends RoutableAccount {
   credentialRef: string
   email?: string
   projectId?: string
+  status?: 'connected' | 'quota_exceeded' | 'verification_required' | 'expired' | 'error'
+  validationUrl?: string
 }
 
 const LEGACY_FALLBACK_CONTEXT_WINDOW = 200000
@@ -76,6 +78,33 @@ export function getThoughtSignature(callId: string): string | undefined {
 function needsThoughtSignature(model: string): boolean {
   const lower = model.toLowerCase()
   return lower.startsWith('gemini-3') || lower.startsWith('gemini-4')
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | undefined {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/)
+  const mimeType = match?.[1]
+  const data = match?.[2]
+  if (!mimeType || !data) return undefined
+  return { mimeType, data }
+}
+
+/**
+ * The host leaves vision attachments (images and PDFs) on `message.attachments`
+ * for vision-capable models; the transport serializes them into the API's
+ * multimodal shape. Gemini takes them as `inlineData` parts. Applied to every
+ * message role (user, assistant history, tool results) so no attachment is
+ * silently dropped; non-vision and malformed attachments are skipped.
+ */
+function attachmentParts(message: LLMMessage): unknown[] {
+  const parts: unknown[] = []
+  for (const attachment of message.attachments ?? []) {
+    const isVision = attachment.mimeType.startsWith('image/') || attachment.mimeType === 'application/pdf'
+    if (!isVision) continue
+    const parsed = parseDataUrl(attachment.data)
+    if (!parsed) continue
+    parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } })
+  }
+  return parts
 }
 
 function convertMessages(
@@ -129,10 +158,12 @@ function convertMessages(
       })
     }
 
+    parts.push(...attachmentParts(m))
+
     if (parts.length === 0) continue
 
     const last = contents[contents.length - 1] as { role: string; parts: unknown[] } | undefined
-    if (isTool && last && last.role === 'user' && last.parts.every((p) => (p as any).functionResponse)) {
+    if (isTool && last && last.role === 'user' && last.parts.some((p) => (p as any).functionResponse)) {
       last.parts.push(...parts)
       continue
     }
@@ -223,16 +254,37 @@ export function summarizeApiError(raw: string): string {
   if (jsonStart === -1) return raw.slice(0, 200)
   try {
     const parsed = JSON.parse(raw.slice(jsonStart)) as {
-      error?: { code?: number; status?: string; message?: string; details?: Array<{ reason?: string }> }
+      error?: {
+        code?: number
+        status?: string
+        message?: string
+        details?: Array<{ reason?: string; metadata?: { validation_url?: string } }>
+      }
     }
     const err = parsed.error
     if (!err) return raw.slice(0, 200)
     const reason = err.details?.find((detail) => detail.reason)?.reason
     const head = [err.code, err.status, reason].filter(Boolean).join(' ')
     const message = (err.message ?? '').split('. ')[0]
-    return `${head}${message ? ` - ${message}` : ''}`
+    const validationUrl = extractValidationUrl(raw)
+    const suffix = validationUrl ? ` (verify: ${validationUrl})` : ''
+    return `${head}${message ? ` - ${message}` : ''}${suffix}`
   } catch {
     return raw.slice(0, 200)
+  }
+}
+
+/** Google's 403 VALIDATION_REQUIRED carries the only actionable link: the account verification URL. */
+export function extractValidationUrl(raw: string): string | undefined {
+  const jsonStart = raw.indexOf('{')
+  if (jsonStart === -1) return undefined
+  try {
+    const parsed = JSON.parse(raw.slice(jsonStart)) as {
+      error?: { details?: Array<{ metadata?: { validation_url?: string } }> }
+    }
+    return parsed.error?.details?.find((detail) => detail.metadata?.validation_url)?.metadata?.validation_url
+  } catch {
+    return undefined
   }
 }
 
@@ -314,6 +366,8 @@ export class AntigravityTransportAdapter implements ProviderTransportAdapter {
       cost: acc.cost,
       disabled: acc.disabled,
       lastUsedAt: acc.lastUsedAt,
+      status: acc.status,
+      validationUrl: acc.validationUrl,
     }))
   }
 
@@ -457,14 +511,32 @@ export class AntigravityTransportAdapter implements ProviderTransportAdapter {
       return
     }
 
-    const maxAttempts = accounts.length
+    // A verification_required account stays blocked until the user completes
+    // Google's check, so retrying it on every request only burns calls.
+    const blocked = accounts.filter((a) => a.status === 'verification_required')
+    const routable = accounts.filter((a) => a.status !== 'verification_required')
+    const blockedLines = blocked.map((a) => {
+      const suffix = a.validationUrl ? ` (verify: ${a.validationUrl})` : ''
+      return `${a.email || a.id}: 403 PERMISSION_DENIED VALIDATION_REQUIRED - Verify your account to continue${suffix}`
+    })
+
+    if (routable.length === 0) {
+      const error =
+        `All Google Antigravity accounts are blocked by Google account verification:\n` +
+        `${blockedLines.map((line) => `- ${line}`).join('\n')}`
+      yield { type: 'error', error, retryable: false } as LLMStreamEvent
+      return
+    }
+
+    const maxAttempts = routable.length
     let attempts = 0
     let lastError: string | undefined
-    const accountErrors: string[] = []
+    const accountErrors: string[] = [...blockedLines]
+    let allPermanent = true
     const triedAccountIds = new Set<string>()
 
     while (attempts < maxAttempts) {
-      const untriedAccounts = accounts.filter((a) => !triedAccountIds.has(a.id))
+      const untriedAccounts = routable.filter((a) => !triedAccountIds.has(a.id))
       const selected = this.routingEngine.selectAccount(untriedAccounts)
       if (!selected) {
         break
@@ -506,10 +578,12 @@ export class AntigravityTransportAdapter implements ProviderTransportAdapter {
           } else if (accountError.includes('401') || accountError.includes('UNAUTHENTICATED')) {
             errStatus = 'expired'
           }
+          if (errStatus !== 'verification_required' && errStatus !== 'expired') allPermanent = false
           if (typeof this.auth.updateAccount === 'function') {
             void this.auth.updateAccount(selected.credentialRef, {
               lastErrorStatus: errStatus,
               lastErrorMessage: accountError,
+              validationUrl: errStatus === 'verification_required' ? extractValidationUrl(accountError) : undefined,
             } as any).catch(() => {})
           }
 
@@ -527,6 +601,7 @@ export class AntigravityTransportAdapter implements ProviderTransportAdapter {
           void this.auth.updateAccount(selected.credentialRef, {
             lastErrorStatus: 'connected',
             lastErrorMessage: undefined,
+            validationUrl: undefined,
           } as any).catch(() => {})
         }
         return
@@ -544,10 +619,12 @@ export class AntigravityTransportAdapter implements ProviderTransportAdapter {
         } else if (errorMsg.includes('401') || errorMsg.includes('UNAUTHENTICATED')) {
           errStatus = 'expired'
         }
+        if (errStatus !== 'verification_required' && errStatus !== 'expired') allPermanent = false
         if (typeof this.auth.updateAccount === 'function') {
           void this.auth.updateAccount(selected.credentialRef, {
             lastErrorStatus: errStatus,
             lastErrorMessage: errorMsg,
+            validationUrl: errStatus === 'verification_required' ? extractValidationUrl(errorMsg) : undefined,
           } as any).catch(() => {})
         }
         // Try next account if possible
@@ -558,7 +635,9 @@ export class AntigravityTransportAdapter implements ProviderTransportAdapter {
       accountErrors.length > 1
         ? `All Google Antigravity accounts failed:\n${accountErrors.map((line) => `- ${line}`).join('\n')}`
         : lastError || 'All Google Antigravity accounts are unavailable or failed.'
-    yield { type: 'error', error: final }
+    // 403/401 will not clear by themselves — let the host stop retrying instead
+    // of burning 40 attempts over 30 minutes on the same permanent failure.
+    yield { type: 'error', error: final, ...(allPermanent ? { retryable: false } : {}) } as LLMStreamEvent
   }
 
   private async *streamGenerateContent(
@@ -655,7 +734,9 @@ export class AntigravityTransportAdapter implements ProviderTransportAdapter {
         if (!res.ok) {
           const errText = await res.text().catch(() => res.statusText)
           const message = `Antigravity API error (${res.status}): ${errText}`
-          const retryable = res.status >= 500 || res.status === 429 || res.status === 404 || res.status === 403
+          // 403 is account-level (verification required): retrying the other
+          // endpoint with the same token can only fail the same way.
+          const retryable = res.status >= 500 || res.status === 429 || res.status === 404
           if (retryable && endpoint !== ANTIGRAVITY_ENDPOINTS[ANTIGRAVITY_ENDPOINTS.length - 1]) {
             endpointErrors.push({ status: res.status, message })
             continue

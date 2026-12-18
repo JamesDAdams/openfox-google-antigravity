@@ -19,6 +19,7 @@ export interface AntigravityCredential {
   cooldownUntil?: number
   lastErrorStatus?: 'connected' | 'quota_exceeded' | 'verification_required' | 'expired' | 'error'
   lastErrorMessage?: string
+  validationUrl?: string
 }
 
 export interface AntigravityAccountInfo {
@@ -32,6 +33,7 @@ export interface AntigravityAccountInfo {
   lastUsedAt?: number
   status: 'connected' | 'quota_exceeded' | 'verification_required' | 'expired' | 'error'
   lastErrorMessage?: string
+  validationUrl?: string
 }
 
 export class AntigravityAuthAdapter implements ProviderAuthAdapter {
@@ -220,13 +222,12 @@ export class AntigravityAuthAdapter implements ProviderAuthAdapter {
       if (!cred) continue
       if (cred.providerId !== providerId) continue
 
-      let status: AntigravityAccountInfo['status'] = 'connected'
+      let status: AntigravityAccountInfo['status'] = cred.lastErrorStatus ?? 'connected'
       if (!cred.refreshToken) {
         status = 'expired'
-      } else if (cred.lastErrorStatus) {
-        status = cred.lastErrorStatus
       } else if (options?.probeLive) {
-        // Probe account actively when explicitly requested
+        // Probe live: a stored lastErrorStatus is a cached verdict, and the
+        // account must be re-probed to notice that verification/quota cleared.
         try {
           let token = cred.accessToken
           const now = Date.now()
@@ -259,6 +260,8 @@ export class AntigravityAuthAdapter implements ProviderAuthAdapter {
             status = 'verification_required'
             cred.lastErrorStatus = status
             cred.lastErrorMessage = errMsg || 'Verification Required'
+            const url = errJson?.error?.details?.find((d: any) => d?.metadata?.validation_url)?.metadata?.validation_url
+            if (url) cred.validationUrl = url
             await this.credentials.set(ref, cred)
           } else if (res.status === 401) {
             status = 'expired'
@@ -269,6 +272,7 @@ export class AntigravityAuthAdapter implements ProviderAuthAdapter {
             status = 'connected'
             cred.lastErrorStatus = 'connected'
             cred.lastErrorMessage = undefined
+            cred.validationUrl = undefined
             await this.credentials.set(ref, cred)
           }
         } catch {
@@ -287,6 +291,7 @@ export class AntigravityAuthAdapter implements ProviderAuthAdapter {
         lastUsedAt: cred.lastUsedAt,
         status,
         lastErrorMessage: cred.lastErrorMessage,
+        validationUrl: cred.validationUrl,
       })
     }
 
@@ -406,7 +411,9 @@ export class AntigravityAuthAdapter implements ProviderAuthAdapter {
 
   async updateAccount(
     credentialRef: string,
-    updates: Partial<Pick<AntigravityCredential, 'priority' | 'cost' | 'disabled'>>,
+    updates: Partial<
+      Pick<AntigravityCredential, 'priority' | 'cost' | 'disabled' | 'lastErrorStatus' | 'lastErrorMessage' | 'validationUrl'>
+    >,
   ): Promise<void> {
     const cred = (await this.credentials.get(credentialRef)) as AntigravityCredential | undefined
     if (!cred) throw new Error(`Account not found: ${credentialRef}`)

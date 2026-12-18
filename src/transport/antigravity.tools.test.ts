@@ -235,3 +235,105 @@ describe('unsigned function call replay', () => {
     })
   })
 })
+
+describe('vision attachments', () => {
+  beforeEach(() => {
+    mockFetch.mockReset()
+    auth.listAccounts.mockResolvedValue([{ credentialRef: 'c1', email: 'a@x.com' }])
+    auth.getAccessContext.mockResolvedValue({ accessToken: 't', headers: { Authorization: 'Bearer t' } })
+    auth.getProjectId.mockResolvedValue('proj')
+  })
+
+  it('serializes image attachments as inlineData parts next to the text', async () => {
+    mockFetch.mockResolvedValueOnce(sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }))
+    await run(
+      {
+        messages: [
+          {
+            role: 'user',
+            content: 'what is this?',
+            attachments: [
+              {
+                id: 'a1',
+                filename: 'shot.png',
+                mimeType: 'image/png',
+                size: 4,
+                data: 'data:image/png;base64,AAAA',
+              },
+            ],
+          },
+        ],
+      },
+      'gemini-4-hydrogen',
+    )
+
+    const { contents } = JSON.parse((mockFetch.mock.calls[0]?.[1] as RequestInit).body as string).request
+    expect(contents).toEqual([
+      {
+        role: 'user',
+        parts: [{ text: 'what is this?' }, { inlineData: { mimeType: 'image/png', data: 'AAAA' } }],
+      },
+    ])
+  })
+
+  it('sends PDF attachments as inlineData', async () => {
+    mockFetch.mockResolvedValueOnce(sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }))
+    await run({
+      messages: [
+        {
+          role: 'user',
+          content: 'read this',
+          attachments: [
+            { id: 'a2', filename: 'doc.pdf', mimeType: 'application/pdf', size: 4, data: 'data:application/pdf;base64,BBBB' },
+          ],
+        },
+      ],
+    })
+
+    const { contents } = JSON.parse((mockFetch.mock.calls[0]?.[1] as RequestInit).body as string).request
+    expect(contents[0].parts).toEqual([
+      { text: 'read this' },
+      { inlineData: { mimeType: 'application/pdf', data: 'BBBB' } },
+    ])
+  })
+
+  it('skips non-vision and malformed attachments without failing the request', async () => {
+    mockFetch.mockResolvedValueOnce(sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }))
+    await run({
+      messages: [
+        {
+          role: 'user',
+          content: 'hi',
+          attachments: [
+            { id: 'a3', filename: 'notes.txt', mimeType: 'text/plain', size: 4, data: 'hello' },
+            { id: 'a4', filename: 'broken.png', mimeType: 'image/png', size: 4, data: 'not-a-data-url' },
+          ],
+        },
+      ],
+    })
+
+    const { contents } = JSON.parse((mockFetch.mock.calls[0]?.[1] as RequestInit).body as string).request
+    expect(contents).toEqual([{ role: 'user', parts: [{ text: 'hi' }] }])
+  })
+
+  it('keeps image attachments carried by a tool result', async () => {
+    mockFetch.mockResolvedValueOnce(sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }))
+    await run({
+      messages: [
+        { role: 'user', content: 'read the png' },
+        { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'read_image', arguments: { path: 'a.png' } }] },
+        {
+          role: 'tool',
+          toolCallId: 'c1',
+          content: '',
+          attachments: [{ id: 'a5', filename: 'a.png', mimeType: 'image/png', size: 4, data: 'data:image/png;base64,CCCC' }],
+        },
+      ],
+      tools: [{ type: 'function', function: { name: 'read_image', description: 'x', parameters: {} } }],
+    })
+
+    const { contents } = JSON.parse((mockFetch.mock.calls[0]?.[1] as RequestInit).body as string).request
+    const toolParts = contents[2].parts
+    expect(toolParts).toContainEqual({ inlineData: { mimeType: 'image/png', data: 'CCCC' } })
+  })
+})

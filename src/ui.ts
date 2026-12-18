@@ -6,6 +6,7 @@ export interface AntigravityAccountView {
   status?: 'connected' | 'quota_exceeded' | 'verification_required' | 'expired' | 'error' | string
   priority?: number
   lastErrorMessage?: string
+  validationUrl?: string
 }
 
 export function buildDeclarativeAuthComponent(
@@ -55,6 +56,18 @@ export function buildDeclarativeAuthComponent(
           },
         },
       )
+    }
+
+    if (acc.status === 'verification_required' && acc.validationUrl) {
+      actionButtons.push({
+        type: 'button',
+        label: { en: 'Verify account', fr: 'Vérifier le compte' },
+        title: { en: acc.validationUrl, fr: acc.validationUrl },
+        variant: 'primary',
+        size: 'sm' as any,
+        action: { kind: 'openUrl', url: acc.validationUrl },
+        onActivate: { kind: 'openUrl', url: acc.validationUrl },
+      })
     }
 
     actionButtons.push(

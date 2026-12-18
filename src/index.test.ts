@@ -1090,6 +1090,75 @@ describe('account ownership and auth UI', () => {
     expect(status3.text.en).toBe('Verification Required (403)')
     expect(status4.text.en).toBe('Disconnected / Expired')
   })
+
+  it('offers a Verify account button opening the validation URL for a blocked account', async () => {
+    const { buildDeclarativeAuthComponent } = await import('./ui.js')
+    const ui: any = buildDeclarativeAuthComponent(
+      [
+        {
+          credentialRef: 'c1',
+          email: 'u1@test.com',
+          status: 'verification_required',
+          validationUrl: 'https://accounts.google.com/signin/continue?verify',
+        },
+        { credentialRef: 'c2', email: 'u2@test.com', status: 'verification_required' },
+      ],
+      {},
+      'provider-1',
+      false,
+    )
+
+    const cards = ui.children
+      .find((c: any) => c.children?.some((child: any) => child.type === 'card'))
+      ?.children.filter((c: any) => c.type === 'card')
+    expect(cards).toHaveLength(2)
+
+    const buttonsOf = (card: any): any[] => card.children[0].children[1].children
+    const verifyButton = buttonsOf(cards[0]).find((b: any) => b.label?.en === 'Verify account')
+    expect(verifyButton).toBeDefined()
+    expect(verifyButton.action).toEqual({
+      kind: 'openUrl',
+      url: 'https://accounts.google.com/signin/continue?verify',
+    })
+
+    // No known URL → no dead button
+    expect(buttonsOf(cards[1]).some((b: any) => b.label?.en === 'Verify account')).toBe(false)
+  })
+
+  it('persists the validation URL from a 403 probe and clears it once the account answers again', async () => {
+    const store = new MemoryProviderCredentialStore()
+    const auth = new AntigravityAuthAdapter(store)
+    const ref = await store.create({
+      providerId: 'provider-1',
+      refreshToken: 't1',
+      accessToken: 'access-1',
+      accessExpiresAt: Date.now() + 3_600_000,
+      email: 'u1@test.com',
+    })
+
+    const verifyUrl = 'https://accounts.google.com/signin/continue?verify'
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        error: {
+          message: 'Verify your account to continue.',
+          details: [{ reason: 'VALIDATION_REQUIRED', metadata: { validation_url: verifyUrl } }],
+        },
+      }),
+    })
+
+    const blocked = await auth.listAccounts('provider-1', { probeLive: true })
+    expect(blocked[0]).toMatchObject({ status: 'verification_required', validationUrl: verifyUrl })
+
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ models: {} }) })
+    const healthy = await auth.listAccounts('provider-1', { probeLive: true })
+    expect(healthy[0]).toMatchObject({ status: 'connected' })
+    expect(healthy[0]?.validationUrl).toBeUndefined()
+
+    const stored = await store.get(ref)
+    expect((stored as any).validationUrl).toBeUndefined()
+  })
 })
 
 describe('provider-scoped account routing', () => {
@@ -1165,14 +1234,19 @@ describe('provider-scoped account routing', () => {
         code: 403,
         status: 'PERMISSION_DENIED',
         message: 'Verify your account to continue.',
-        details: [{ reason: 'VALIDATION_REQUIRED' }],
+        details: [
+          {
+            reason: 'VALIDATION_REQUIRED',
+            metadata: { validation_url: 'https://accounts.google.com/signin/continue?verify' },
+          },
+        ],
       },
     })
     const failing = (status: number, body: string) => ({ ok: false, status, statusText: 'x', text: async () => body })
-    let call = 0
-    mockFetch.mockImplementation(async () => {
-      const account = Math.floor(call++ / 2)
-      return account % 2 === 0 ? failing(429, quota) : failing(403, verify)
+    mockFetch.mockImplementation(async (_url: string, init: RequestInit) => {
+      const authorization = String((init.headers as Record<string, string>).Authorization ?? '')
+      const email = authorization.replace('Bearer access-', '').replace('@example.com', '')
+      return email === 'a' || email === 'c' ? failing(429, quota) : failing(403, verify)
     })
 
     const request = { messages: [{ role: 'user', content: 'hi' }], signal: new AbortController().signal } as any
@@ -1181,12 +1255,48 @@ describe('provider-scoped account routing', () => {
       events.push(event)
     }
 
-    expect(mockFetch).toHaveBeenCalledTimes(8)
-    const error = events.find((event) => event.type === 'error')?.error as string
+    // 429 accounts fall back to the second endpoint (2 calls each), 403 accounts stop after one call
+    expect(mockFetch).toHaveBeenCalledTimes(6)
+    const errorEvent = events.find((event) => event.type === 'error')
+    const error = errorEvent?.error as string
     expect(error).toContain('All Google Antigravity accounts failed')
     expect(error).toContain('a@example.com: 429 RESOURCE_EXHAUSTED')
     expect(error).toContain('b@example.com: 403 PERMISSION_DENIED VALIDATION_REQUIRED - Verify your account to continue')
+    expect(error).toContain('(verify: https://accounts.google.com/signin/continue?verify)')
     expect(error.split('\n').filter((line) => line.startsWith('- '))).toHaveLength(4)
+    // mixed quota + verification: still retryable, only quota resets
+    expect(errorEvent?.retryable).toBeUndefined()
+  })
+
+  it('fails immediately without HTTP calls when every account is stuck on verification', async () => {
+    const store = new MemoryProviderCredentialStore()
+    const auth = new AntigravityAuthAdapter(store)
+    const validUntil = Date.now() + 3_600_000
+    await store.create({
+      providerId: 'provider-1',
+      refreshToken: 't1',
+      accessToken: 'access-1',
+      accessExpiresAt: validUntil,
+      email: 'blocked@example.com',
+      lastErrorStatus: 'verification_required',
+      lastErrorMessage: 'Verify your account to continue.',
+      validationUrl: 'https://accounts.google.com/signin/continue?verify',
+    })
+    const adapter = new AntigravityTransportAdapter(auth)
+
+    const request = { messages: [{ role: 'user', content: 'hi' }], signal: new AbortController().signal } as any
+    const events: any[] = []
+    for await (const event of adapter.stream(request, { providerId: 'provider-1', model: 'gemini-3.6-flash' })) {
+      events.push(event)
+    }
+
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(events).toHaveLength(1)
+    const errorEvent = events[0]
+    expect(errorEvent.type).toBe('error')
+    expect(errorEvent.error).toContain('blocked@example.com')
+    expect(errorEvent.error).toContain('https://accounts.google.com/signin/continue?verify')
+    expect(errorEvent.retryable).toBe(false)
   })
 
   it('falls back to the production endpoint when the daily endpoint answers 429 for the same account', async () => {
@@ -1230,6 +1340,41 @@ describe('provider-scoped account routing', () => {
     expect(events.some((event) => event.type === 'error')).toBe(false)
     expect(events.find((event) => event.type === 'done')?.response.content).toBe('ok')
     expect(String(mockFetch.mock.calls[0]?.[0])).toContain('daily-cloudcode-pa')
+  })
+
+  it('marks a unanimous 403 failure as non-retryable', async () => {
+    const store = new MemoryProviderCredentialStore()
+    const auth = new AntigravityAuthAdapter(store)
+    await store.create({
+      providerId: 'provider-1',
+      refreshToken: 't1',
+      accessToken: 'access-1',
+      accessExpiresAt: Date.now() + 3_600_000,
+      email: 'solo@example.com',
+    })
+    const adapter = new AntigravityTransportAdapter(auth)
+
+    const verify = JSON.stringify({
+      error: {
+        code: 403,
+        status: 'PERMISSION_DENIED',
+        message: 'Verify your account to continue.',
+        details: [
+          { reason: 'VALIDATION_REQUIRED', metadata: { validation_url: 'https://accounts.google.com/verify' } },
+        ],
+      },
+    })
+    mockFetch.mockResolvedValue({ ok: false, status: 403, statusText: 'x', text: async () => verify })
+
+    const request = { messages: [{ role: 'user', content: 'hi' }], signal: new AbortController().signal } as any
+    const events: any[] = []
+    for await (const event of adapter.stream(request, { providerId: 'provider-1', model: 'gemini-3.6-flash' })) {
+      events.push(event)
+    }
+
+    const errorEvent = events.find((event) => event.type === 'error')
+    expect(errorEvent?.error).toContain('https://accounts.google.com/verify')
+    expect(errorEvent?.retryable).toBe(false)
   })
 
   it('refuses to stream when the provider owns no account', async () => {

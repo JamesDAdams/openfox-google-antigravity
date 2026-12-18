@@ -83,6 +83,11 @@ src/
 - `credentials.json` and `credentials.key` must never be committed.
 - The quota contract (`src/quota/contract.ts`) is shared across provider plugins.
 - Violates Google ToS — account ban risk.
+- A 403 `VALIDATION_REQUIRED` is account-level and permanent until the user opens
+  Google's `details[].metadata.validation_url` (persisted on the credential and
+  surfaced in the error + UI). Such accounts are skipped by the transport, which
+  yields `{ type: 'error', retryable: false }` when nothing else can serve, so
+  the host does not retry for 30 minutes.
 
 ## Do Not Read / Do Not Touch
 
